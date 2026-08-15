@@ -129,9 +129,16 @@ The main site does not host a duplicate of the remote page.
 
 ## 6. System architecture
 
-Search **UX lives on WordPress VIP**. Indexing, embeddings, ranking, and LLM orchestration live in a **Search Platform** beside WordPress. WordPress remains the content system of record; it must not run heavy model inference or hold the vector index.
+Search **UX lives on WordPress VIP**. Indexing, hybrid retrieval, ranking, and LLM orchestration live in a **Search Platform** beside WordPress. **Elasticsearch is the unified search engine** for that platform (keyword BM25 + vectors in one cluster). WordPress remains the content system of record; it must not run heavy model inference or host a custom Elasticsearch cluster.
 
-This split matches VIP constraints (request timeouts, no custom Elasticsearch cluster on the app, plugin review) and keeps AI cost, rate limits, and secrets off the public PHP runtime as much as possible.
+This split matches VIP constraints (request timeouts, no custom ES on the WordPress app, plugin review). There are **two Elastic layers**, with different jobs:
+
+| Layer | What it is | Role in Use Case 1 |
+|---|---|---|
+| **Elasticsearch (Search Platform)** | Dedicated cluster (Elastic Cloud or approved self-managed / Elastic-compatible) | **Primary** unified index across all included VIP sites. Hybrid query: BM25 + kNN / ELSER. Filters by `site_id` and locale. |
+| **VIP Enterprise Search** | Elasticsearch that WordPress VIP already runs **per site** | **Fallback** if the Search API is down, plus editorial/in-CMS search. Not the cross-site unified index. |
+
+Do not query every site’s VIP Enterprise Search and merge in the browser. That is not unified ranking. Ingest into **one Elasticsearch cluster** instead.
 
 ### 6.1 Logical architecture
 
@@ -143,7 +150,7 @@ flowchart TB
     ui["Search UI<br/>header + results"]
     plugin["Search Connector plugin<br/>auth, cache, feature flags"]
     theme["Theme / templates"]
-    vipEs["VIP Enterprise Search<br/>keyword fallback"]
+    vipEs["VIP Enterprise Search<br/>per-site Elasticsearch fallback"]
     ui --> plugin
     theme --> ui
     plugin --> vipEs
@@ -156,11 +163,10 @@ flowchart TB
 
   subgraph searchPlatform["Search Platform (cloud)"]
     api["Search API"]
-    retrieve["Retrieval service<br/>hybrid keyword + vector"]
+    retrieve["Retrieval service"]
     gen["Grounded generation<br/>summaries + citations"]
     actions["Next-action matcher"]
-    index["Unified search index"]
-    vectors["Embedding store"]
+    elastic["Elasticsearch cluster<br/>unified index: BM25 + vectors"]
     ingest["Ingestion workers"]
     catalog["Action catalog"]
   end
@@ -172,11 +178,9 @@ flowchart TB
   plugin --> api
   otherVip --> ingest
   mainVip --> ingest
-  ingest --> index
-  ingest --> vectors
+  ingest --> elastic
   api --> retrieve
-  retrieve --> index
-  retrieve --> vectors
+  retrieve --> elastic
   retrieve --> gen
   gen --> llm
   api --> actions
@@ -219,9 +223,7 @@ flowchart LR
   end
 
   subgraph data["Data"]
-    PageIndex
-    ChunkStore
-    VectorIndex
+    Elasticsearch["Elasticsearch<br/>pages + chunks + vectors"]
     ActionCatalog
     EvalSet
   end
@@ -238,15 +240,13 @@ flowchart LR
   SearchProxy --> FallbackQuery
   QueryAPI --> QueryUnderstanding
   QueryUnderstanding --> HybridRetriever
-  HybridRetriever --> PageIndex
-  HybridRetriever --> VectorIndex
+  HybridRetriever --> Elasticsearch
   HybridRetriever --> Reranker
   Reranker --> GroundedSummarizer
   Reranker --> ActionResolver
   ActionResolver --> ActionCatalog
-  Indexer --> PageIndex
-  Indexer --> ChunkStore
-  EmbeddingWorker --> VectorIndex
+  Indexer --> Elasticsearch
+  EmbeddingWorker --> Elasticsearch
   MainWP --> Indexer
   SiblingWPs --> Indexer
   Sitemaps --> Indexer
@@ -261,6 +261,7 @@ sequenceDiagram
   participant WP as Search Connector plugin
   participant API as Search API
   participant R as Hybrid retriever
+  participant ES as Elasticsearch
   participant LLM as Approved LLM
   participant A as Action resolver
 
@@ -268,6 +269,8 @@ sequenceDiagram
   UI->>WP: GET/POST search
   WP->>API: Normalized query + locale + site scope
   API->>R: Retrieve top chunks + pages
+  R->>ES: Hybrid query BM25 + kNN
+  ES-->>R: Hits with site_id and URLs
   R-->>API: Ranked evidence with URLs
   alt Sufficient evidence
     API->>LLM: Summarize using retrieved chunks only
@@ -291,7 +294,7 @@ sequenceDiagram
   participant Ingest as Ingestion worker
   participant Clean as Clean + chunk
   participant Emb as Embedding worker
-  participant Idx as Unified index
+  participant Idx as Elasticsearch
 
   CMS->>Hook: Publish, update, or unpublish
   Hook->>Ingest: Site ID + post ID + URL
@@ -316,7 +319,7 @@ flowchart TB
   subgraph cloud["Approved cloud account"]
     apiSvc["Search API"]
     workers["Ingest / embed workers"]
-    store["Index + vector store"]
+    elastic["Elasticsearch cluster<br/>unified BM25 + vector index"]
     secrets["Secrets / keys"]
   end
 
@@ -327,8 +330,8 @@ flowchart TB
   siteB -->|"REST + webhook"| workers
   siteC -->|"REST + webhook"| workers
   main -->|"REST + webhook"| workers
-  workers --> store
-  apiSvc --> store
+  workers --> elastic
+  apiSvc --> elastic
   apiSvc --> llm
   apiSvc --> obs
   main --> obs
@@ -385,18 +388,50 @@ This plugin **does not** embed documents or call the LLM directly.
 
 **Must exclude:** drafts, private, password, `noindex`, non-public CPTs unless listed in scope, navigation chrome, cookie banners.
 
-### 7.4 Unified index and embedding store
+### 7.4 Elasticsearch (unified index)
 
-**Responsibility:** Store page-level records for listing and chunk-level vectors for semantic retrieval.
+**Responsibility:** Single search engine for all included VIP sites. This is the **primary retrieval store** for Use Case 1.
 
-**Retrieval mode (v1):** hybrid
+**Cluster:** Elastic Cloud (preferred) or an approved Elastic-compatible cluster in the same region as the LLM/policy allows. Not hosted on the WordPress VIP app.
 
-- Lexical / keyword (BM25 or VIP Enterprise Search export / OpenSearch / equivalent)
-- Vector similarity on chunks
-- Reciprocal rank fusion (or vendor hybrid search)
-- Optional cross-encoder rerank on the top N
+**Indexes (logical)**
 
-**Why hybrid:** official names, form numbers, and acronyms fail in vector-only search; paraphrased “how do I…” queries fail in keyword-only search.
+| Index | Documents | Query |
+|---|---|---|
+| `pages` | One doc per canonical URL (`site_id`, title, url, type, locale) | Listing, filters, site facets |
+| `chunks` | Heading-aware passages with `dense_vector` (and/or ELSER sparse vector) | Semantic + BM25 hybrid |
+
+**v1 query:** Elasticsearch hybrid search
+
+1. Lexical: BM25 on title, headings, body, form numbers, acronyms  
+2. Semantic: kNN on chunk embeddings (and/or Elastic ELSER)  
+3. Combine with RRF (`retriever` / RRF in ES 8.x+)  
+4. Filter: `site_id` in allowed list, `locale`, public-only  
+5. Optional rerank on top N  
+
+**Why Elastic here:** one engine for exact names *and* natural language; one place to apply `site_id` so unified ranking is real, not a merge of per-site VIP indexes.
+
+**VIP Enterprise Search (also Elasticsearch):** remains on each WordPress site. The connector uses it only when the Search API / this cluster is unavailable. Editors can keep using it inside WP admin.
+
+**Index mapping (illustrative chunk doc)**
+
+```json
+{
+  "chunk_id": "services:123:c4",
+  "site_id": "services",
+  "site_label": "Services",
+  "page_id": 123,
+  "canonical_url": "https://services.example.com/passport/lost",
+  "locale": "en-GB",
+  "content_type": "page",
+  "title": "Lost or stolen passport",
+  "heading": "What to do if your passport is lost",
+  "body": "Report the loss and apply for a replacement...",
+  "embedding": [0.12, 0.04]
+}
+```
+
+Do **not** run a second standalone vector DB in v1 unless Elastic cannot meet latency/kNN needs after a spike test. Prefer one Elasticsearch cluster for BM25 + vectors.
 
 ### 7.5 Query understanding
 
@@ -451,7 +486,8 @@ Matching order: CMS tags on retrieved pages → catalog intent keys → (optiona
 |---|---|
 | Where code runs | UI + connector plugin on the **main** VIP app; Search Platform outside VIP |
 | Other sites | No AI plugin required in v1; they expose public content and a webhook or crawl target |
-| VIP Enterprise Search | Keep as **keyword fallback** and for in-CMS editorial search; not the only retrieval layer |
+| VIP Enterprise Search | Per-site Elasticsearch already on VIP. **Fallback + WP admin search only** |
+| Elasticsearch (platform) | **Primary** unified cluster: ingest all sites, hybrid BM25 + kNN. Not installed on the VIP PHP app |
 | Secrets | LLM and index credentials in the Search Platform vault; WP holds only the connector credential |
 | Performance | Connector timeout budget ~1.5–2.5s to first useful payload; UI may show results first, summary second |
 | Compliance | Follow VIP plugin review, no unbounded remote includes, no storing raw user PII in WP options |
@@ -545,10 +581,10 @@ Matching order: CMS tags on retrieved pages → catalog intent keys → (optiona
 
 ### Phase 1 — Unified retrieval on main site
 
-- Ingest main + sibling VIP sites
-- Hybrid search API
+- Ingest main + sibling VIP sites **into Elasticsearch**
+- Hybrid BM25 + kNN query on the unified cluster
 - Main-site UI: result list + source badges
-- Keyword fallback wired
+- Keyword fallback via **VIP Enterprise Search** if the cluster or API is down
 
 **Exit:** eval recall is acceptable; unpublished pages drop out of the index.
 
@@ -576,7 +612,7 @@ Matching order: CMS tags on retrieved pages → catalog intent keys → (optiona
 |---|---|---|---|
 | Search UI on main site | Web / VIP theme | Engineering lead | Brand, a11y |
 | Connector plugin | WordPress engineering | Engineering lead | VIP platform |
-| Index + ingest | Search / platform engineering | Engineering lead | CMS owners |
+| Index + ingest + Elasticsearch | Search / platform engineering | Engineering lead | CMS owners, VIP platform |
 | Grounding rules | Product + legal | KPI owner | Comms |
 | Action catalog | Content / product | KPI owner | Service owners |
 | Eval set and KPI | Product analytics | KPI owner | Contact centre |
@@ -591,12 +627,13 @@ Matching order: CMS tags on retrieved pages → catalog intent keys → (optiona
 4. Approved LLM vendor and data-residency constraint.
 5. Whether PDFs and downloadable forms are in v1 ingest.
 6. High-risk URL list that must never be summarised.
-7. KPI definition: launch vs usage vs task completion.
+8. Elasticsearch hosting: Elastic Cloud vs existing org cluster; region; who pays and operates.
+9. Confirm kNN / ELSER is available on that Elastic version (8.x+).
 
 ---
 
 ## 15. Recommendation
 
-Implement **one search experience on the main WordPress VIP site**, backed by an **external Search Platform** that ingests all included VIP sites into a **unified hybrid index**. Keep WordPress as content source of record, keep VIP Enterprise Search as fallback, and add AI summaries and next actions only when retrieval evidence is strong.
+Implement **one search experience on the main WordPress VIP site**, backed by a **Search Platform whose retrieval engine is Elasticsearch**. Ingest all included VIP sites into **one Elastic cluster** and query it with **hybrid BM25 + vectors**. Keep WordPress as content source of record. Keep **VIP Enterprise Search** (the per-site Elasticsearch VIP already provides) as fallback only. Add AI summaries and next actions only when Elastic retrieval evidence is strong.
 
-This is the smallest architecture that satisfies the KPI (natural language, relevant results, summaries, next actions) without putting model orchestration inside WordPress VIP request handling.
+This is the smallest architecture that satisfies the KPI without putting a custom Elasticsearch cluster or LLM orchestration inside WordPress VIP request handling.
