@@ -10,6 +10,7 @@
 | Corpus | Unified index of designated WordPress VIP sites |
 | Audience | Public website visitors |
 | Related use case | Use Case 2 (GEO) is out of scope for this build; it can improve corpus quality later |
+| MVP build guide | `docs/use-case-1-mvp-implementation-guide.md` — paste into any coding model to generate a working MVP |
 
 ---
 
