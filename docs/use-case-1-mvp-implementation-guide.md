@@ -8,13 +8,15 @@ Copy this entire document into any coding model. Instruct it: **implement the MV
 
 You are implementing a **working MVP** (minimum viable product / capability) of:
 
-**AI-Powered Global Website Search on one main WordPress site, searching a unified Elasticsearch index of multiple WordPress VIP sites.**
+**AI-Powered Global Website Search: a pluggable WordPress plugin on any VIP site, searching one unified Elasticsearch index.**
 
-The visitor uses **one search box on the main site**. Results may come from several sites. Clicks go to the **canonical URL** on the site that owns the page. If retrieval is strong, show a **short grounded summary** and **0–3 next actions** from a catalog. If retrieval is weak or the LLM is down, show **ranked results only**. If Elasticsearch is down, fall back to simple keyword search over a local cache or WordPress search.
+The visitor uses the **same search box on whichever VIP site they are on**. Results may come from several sites. Clicks go to the **canonical URL** on the site that owns the page. If retrieval is strong, show a **short grounded summary** and **0–3 next actions** from a catalog. If retrieval is weak or the LLM is down, show **ranked results only**. If Elasticsearch is down, fall back to simple keyword search over a local cache or WordPress search.
 
 This is **not** a multi-turn chatbot. This is **not** GEO (Use Case 2). This is **not** an admin CMS.
 
-Parent architecture: `docs/use-case-1-ai-global-search-design-spec.md`. If this MVP guide and that spec disagree, **this MVP guide wins** for the first shippable slice.
+Parent architecture: `docs/use-case-1-ai-global-search-design-spec.md`.  
+VIP packaging and future-site onboarding: `docs/use-case-1-pluggable-vip-implementation-guide.md`.  
+If this MVP guide and those specs disagree on **API/ES/LLM**, this MVP guide wins for the first code slice. If they disagree on **where the box renders**, the pluggable VIP guide wins.
 
 ---
 
@@ -24,17 +26,16 @@ A reviewer must be able to:
 
 1. `docker compose up --build` from the repo root (or `mvp/` folder you create).
 2. Run ingest against **seed content for 3 fake sites** (`main`, `services`, `help`).
-3. Open a demo UI on the “main site” and search: `I lost my passport and need to travel next week`.
+3. Open the demo UI (or the plugin on any site) and search: `I lost my passport and need to travel next week`.
 4. See **results from more than one `site_id`**, each with a site badge and a real URL.
 5. If `OPENAI_API_KEY` (or compatible) is set: see a **summary + citations** whose URLs are a subset of result URLs, plus **at least one catalog action**.
 6. If the LLM key is missing: still see results; `mode` is `results_only` (never crash).
 7. If Elasticsearch is stopped: UI still returns **something** (`mode` = `fallback_keyword`) or a clear empty/error state, not a white screen.
 8. Automated tests: ingest + hybrid retrieval + grounding suppression + action matching + API contract.
-9. A WordPress plugin that proxies `GET /wp-json/unified-search/v1/query` to the Search API (works in local WP; VIP-safe patterns: no LLM keys in JS, timeouts, feature flag).
+9. A WordPress plugin that proxies `GET /wp-json/unified-search/v1/query` to the Search API, with **block + shortcode + header slot**, so it can be installed on **any** VIP site (VIP-safe: no LLM keys in JS, timeouts, feature flag).
 
-**Out of MVP (do not build):**
+**Out of first code slice (do not build yet):**
 
-- Installing search UI on every WP site
 - PDF ingest
 - Auth / logged-in content
 - Fine-tuning models
@@ -468,9 +469,9 @@ Behaviour:
 - REST: `GET /wp-json/unified-search/v1/query?q=`
   - Server-side `wp_remote_get/post` to Search API `/search` with 2500 ms timeout
   - On WP_Error or 5xx: if fallback on, `WP_Query` s=`q`, map posts to the same `results` shape, `mode=fallback_keyword`
-- Enqueue `search.js` / `search.css` on `wp_enqueue_scripts` when `is_front_page()` **or** always in MVP (simpler: always).
-- Inject a form `#unified-ai-search` in `wp_footer` **or** shortcode `[unified_ai_search]`.
-- JS calls **the WordPress REST route**, never Elasticsearch, never OpenAI.
+- Enqueue `search.js` / `search.css` wherever the block, shortcode, or header slot renders.
+- Provide Gutenberg block `unified-search/search-box`, shortcode `[unified_ai_search]`, and `do_action( 'unified_search_box' )`.
+- JS calls **the WordPress REST route on the current site**, never Elasticsearch, never OpenAI.
 - No API keys in JavaScript.
 
 VIP-oriented constraints: no `eval`, no remote file include, no writing to the theme, sanitise `q` with `sanitize_text_field`.

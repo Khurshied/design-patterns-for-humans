@@ -6,17 +6,18 @@
 |---|---|
 | Status | Draft for alignment |
 | Use case | AI-Powered Global Website Search Experience |
-| Primary surface | One main WordPress VIP site |
-| Corpus | Unified index of designated WordPress VIP sites |
+| Primary surface | Pluggable search box on **any** participating WordPress VIP site |
+| Corpus | Unified index of designated WordPress VIP sites (more sites added over time) |
 | Audience | Public website visitors |
 | Related use case | Use Case 2 (GEO) is out of scope for this build; it can improve corpus quality later |
-| MVP build guide | `docs/use-case-1-mvp-implementation-guide.md` — paste into any coding model to generate a working MVP |
+| MVP build guide | `docs/use-case-1-mvp-implementation-guide.md` |
+| VIP multi-site guide | `docs/use-case-1-pluggable-vip-implementation-guide.md` |
 
 ---
 
 ## 1. Purpose
 
-Enable visitors on the **main public website** to search across agreed WordPress VIP sites using natural language, and receive:
+Enable visitors on **any participating WordPress VIP site** to search across the unified corpus using natural language, and receive:
 
 1. **Relevant results** from the unified corpus (not keyword-only matches).
 2. **A short grounded summary** of what to do next, with citations to official pages.
@@ -28,11 +29,11 @@ This improves content discovery, reduces effort, and routes people to the right 
 
 ## 2. Assumptions (locked for this design)
 
-1. CMS properties are hosted on **WordPress VIP**.
-2. The **search UI ships only on the main site** in v1.
-3. Search is **unified**: one query can return content from the main site and other included VIP sites.
-4. Result clicks open the **canonical URL on the originating site** (no copied article body on the main site).
-5. Other VIP sites keep their existing local search until a later rollout.
+1. CMS properties are hosted on **WordPress VIP**; more VIP sites will be added later.
+2. The search UI is a **pluggable component** renderable on **any** participating VIP site (block, shortcode, header slot), not main-site-only.
+3. Search is **unified**: one query can return content from any indexed VIP site.
+4. Result clicks open the **canonical URL on the owning site** (no copied article body).
+5. One plugin codebase and one Search Platform; a new site is **onboarded**, not rebuilt.
 6. This work runs **in parallel** with BAU, enhancements, and other delivery.
 
 ---
@@ -41,7 +42,7 @@ This improves content discovery, reduces effort, and routes people to the right 
 
 ### Goals (v1)
 
-- Single global search entry on the main site header (and a dedicated results experience).
+- Pluggable global search entry on any participating VIP site (header, block, or shortcode).
 - Natural-language queries in the pilot language.
 - Hybrid retrieval over a unified index of named VIP sites.
 - Grounded summary with citations; no answer when evidence is weak.
@@ -51,7 +52,7 @@ This improves content discovery, reduces effort, and routes people to the right 
 
 ### Non-goals (v1)
 
-- Installing the same AI search on every VIP site.
+- A different search product or plugin fork per VIP site.
 - Authenticated / logged-in portal content.
 - Live transactional data (case status, payments, account balances).
 - Replacing WordPress VIP or replacing Enterprise Search as the CMS search engine of record.
