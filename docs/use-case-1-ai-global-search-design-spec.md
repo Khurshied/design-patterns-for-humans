@@ -29,8 +29,8 @@ This improves content discovery, reduces effort, and routes people to the right 
 
 ## 2. Assumptions (locked for this design)
 
-1. CMS properties are hosted on **WordPress VIP**; more VIP sites will be added later.
-2. The search UI is a **pluggable component** renderable on **any** participating VIP site (block, shortcode, header slot), not main-site-only.
+1. CMS properties are hosted on **WordPress VIP** in **one Git repository with multiple sites** (multisite network). More sites will be added in that same network.
+2. The search UI is a **pluggable component** (block, shortcode, header slot), **network-activated**, renderable on **any** site in the repo — not main-site-only.
 3. Search is **unified**: one query can return content from any indexed VIP site.
 4. Result clicks open the **canonical URL on the owning site** (no copied article body).
 5. One plugin codebase and one Search Platform; a new site is **onboarded**, not rebuilt.
@@ -493,7 +493,7 @@ Matching order: CMS tags on retrieved pages → catalog intent keys → (optiona
 | Secrets | LLM and index credentials in the Search Platform vault; WP holds only the connector credential |
 | Performance | Connector timeout budget ~1.5–2.5s to first useful payload; UI may show results first, summary second |
 | Compliance | Follow VIP plugin review, no unbounded remote includes, no storing raw user PII in WP options |
-| Multisite vs many apps | If sites are separate VIP applications, ingestion is multi-source. If one multisite network, ingestion can use network APIs but the **public UX is still main-site only** |
+| Multisite vs many apps | **This estate: one VIP repo, multiple sites (multisite).** One plugin, network-activated. Ingest per `blog_id` / mapped domain. Do not assume one GitHub repo per site. |
 | PDFs | v1 optional; if included, extract text in the worker, not in WordPress request lifecycle |
 
 ---

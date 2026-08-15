@@ -1,6 +1,6 @@
 # Implementation guide: pluggable AI search on WordPress VIP
 
-## How to ship one search box on every current and future VIP site
+## How to ship one search box on every site in a single VIP repo (and sites added later)
 
 Use this document as the build and onboarding guide. Architecture details and Elasticsearch contracts remain in `docs/use-case-1-ai-global-search-design-spec.md`. Local MVP code shape remains in `docs/use-case-1-mvp-implementation-guide.md`.
 
@@ -10,11 +10,11 @@ Use this document as the build and onboarding guide. Architecture details and El
 
 ## 1. Requirement (locked)
 
-All public sites are **WordPress VIP**. More VIP sites will be added later.
+All public sites are **WordPress VIP**, in **one Git repository** that contains **multiple sites** (typical VIP **multisite network**: one deploy, many domains/sites). More sites will be added later **in that same repo/network**, not as new search products.
 
-The AI search experience is a **pluggable, reusable WordPress component**. It must be **renderable on any participating VIP site**, not only a main site. Every instance talks to **one Search Platform** and **one Elasticsearch cluster** (unified index). Visitors search from **the site they are on**. Results may come from **any indexed site**. Clicks open the **canonical URL** on the owning site.
+The AI search experience is a **pluggable, reusable WordPress component**. It must be **renderable on any participating site in the network**, not only a main site. Every instance talks to **one Search Platform** and **one Elasticsearch cluster** (unified index). Visitors search from **the site they are on**. Results may come from **any indexed site**. Clicks open the **canonical URL** on the owning site.
 
-Adding a new VIP site must be an **onboarding task** (install plugin, register site, ingest, enable UI). It must **not** require a new search product or a fork of the plugin.
+Adding a new site must be an **onboarding task** (create the site in the network, register `site_id`, ingest, enable UI). It must **not** require a new plugin, a new repository, or a new Elasticsearch cluster.
 
 ---
 
@@ -22,17 +22,27 @@ Adding a new VIP site must be an **onboarding task** (install plugin, register s
 
 ```mermaid
 flowchart TB
-  subgraph vipApps["WordPress VIP applications — N today, N+1 tomorrow"]
-    p1["Site A<br/>same plugin"]
-    p2["Site B<br/>same plugin"]
-    p3["Site C<br/>same plugin"]
-    pN["Future site<br/>same plugin"]
+  subgraph vipRepo["One WordPress VIP repository / one deploy"]
+    ms["Multisite network"]
+    s1["Site A"]
+    s2["Site B"]
+    s3["Site C"]
+    sN["Future site in the same network"]
+    plug["Unified Search plugin<br/>once in plugins/ or client-mu-plugins/<br/>network-activated"]
+    ms --> s1
+    ms --> s2
+    ms --> s3
+    ms --> sN
+    plug --> s1
+    plug --> s2
+    plug --> s3
+    plug --> sN
   end
 
-  subgraph plugin["Unified Search plugin — one codebase"]
+  subgraph plugin["Plugin jobs"]
     ui["Block / shortcode / header slot"]
     proxy["WP REST proxy"]
-    hooks["Publish webhooks + REST export"]
+    hooks["Publish hooks + export"]
   end
 
   subgraph platform["Search Platform — one"]
@@ -44,10 +54,7 @@ flowchart TB
     catalog["Action catalog"]
   end
 
-  p1 --> plugin
-  p2 --> plugin
-  p3 --> plugin
-  pN --> plugin
+  plug --> plugin
   proxy --> api
   hooks --> ingest
   ingest --> registry
@@ -59,55 +66,57 @@ flowchart TB
 
 | Piece | Count | Lives where |
 |---|---|---|
-| Unified Search **plugin** | **One codebase**, installed on **every** participating site | Each VIP app repo (vendored), not rewritten per site |
+| Unified Search **plugin** | **One copy** in the **single VIP repo** | `plugins/unified-ai-search` or `client-mu-plugins/`; **network-activated** |
 | **Search Platform** | **One** API + workers | Your cloud, not inside VIP PHP |
 | **Elasticsearch** | **One** cluster, many `site_id`s | Same cloud |
-| **Site registry** | One list of indexed sites | Search Platform config/DB |
+| **Site registry** | One row per **network site** (`blog_id` / slug / domain) | Search Platform |
 
 Do **not** stand up Elasticsearch per WordPress site. Do **not** call the LLM from the browser. Do **not** copy page bodies onto a “main” site.
 
 ---
 
-## 3. WordPress VIP packaging (do this first)
+## 3. WordPress VIP packaging (single repo, multiple sites)
 
-VIP applications are usually **separate Git repos** (one app per site or brand), deployed by VIP. You will not get a working multi-site widget by pasting different JS into each theme.
+**Locked topology:** one VIP Git repository, one VIP application, **multiple sites** in that codebase — almost always a **WordPress multisite** network (domain mapping or subdirectories), with per-site themes allowed.
 
-### 3.1 Canonical plugin repository
+You do **not** vendor the plugin into N repos. You add it **once**. Every current and future site in the network can render it after network activation (and per-site flags).
 
-Create **one** private repo, for example `unified-ai-search` (the plugin only).
+### 3.1 Where the plugin lives
 
-Every VIP app **vendors the same plugin**. Pick one method and stick to it:
+Put `unified-ai-search` in the existing VIP repo:
 
-| Method | When to use |
+- `plugins/unified-ai-search` and **network-activate**, or
+- `client-mu-plugins/unified-ai-search` if it must load on all sites without an activate click
+
+Follow [VIP plugin](https://docs.wpvip.com/wordpress-on-vip/plugin-management/) rules: no `eval`, no writing to disk, timeouts on HTTP (`wp_remote_*` / VIP-safe helpers).
+
+**Do not** put LLM or Elasticsearch passwords in a theme or in JavaScript.  
+**Do not** fork the plugin per site theme. Themes only **place** the box (header action, block, or shortcode) and may set CSS variables.
+
+### 3.2 Network-level vs per-site config
+
+| Network-level (once, `vip-config` or network admin) | Per site (`blog_id` options / site settings) |
 |---|---|
-| **Composer VCS package** (preferred) | VIP apps already use Composer. Require `your-org/unified-ai-search` at a version tag. |
-| **Git submodule** | No Composer. Submodule at `plugins/unified-ai-search`. |
-| **Subtree / copy on release** | Last resort. Still ship from tags, never hand-edit per site. |
+| `UNIFIED_SEARCH_API_URL` | `site_id` — default to blog **slug** or mapped hostname label (`services`, `help`) |
+| `UNIFIED_SEARCH_API_KEY` (one network credential is enough) | `index_this_site` (bool) |
+| Global kill switch | `render` (`header` / `shortcode_only` / `off`) |
+| | `search_enabled` (include in default unified scope) |
 
-VIP note: third-party and custom plugins live in the app’s `plugins/` (or `client-mu-plugins/` if you must auto-activate). Follow [VIP plugin review](https://docs.wpvip.com/wordpress-on-vip/plugin-management/) rules: no `eval`, no writing to disk, no unbounded HTTP, use `vip_safe_wp_remote_get` / `wp_remote_*` with timeouts.
+`origin_site_id` at query time = `get_site_option` / slug for **`get_current_blog_id()`**. Never hardcode a list of sites in PHP; enumerate with `get_sites()` and keep the Search Platform registry in sync.
 
-**Do not** put LLM or Elasticsearch passwords in the theme or in JavaScript.
+### 3.3 How a future site appears
 
-### 3.2 What is global vs per-site
+In this topology, a new site is **Add Site** in Network Admin (new domain/path + theme), **not** a new GitHub repository.
 
-| Global (same on all sites) | Per-site (wp-config, VIP env vars, or wp-admin settings) |
-|---|---|
-| Plugin PHP/JS/CSS | `UNIFIED_SEARCH_API_URL` |
-| Result UI, summary, actions | `UNIFIED_SEARCH_API_KEY` (application password / site credential) |
-| Query contract | `UNIFIED_SEARCH_SITE_ID` (stable slug: `main`, `services`, `help`) |
-| | `UNIFIED_SEARCH_ENABLED` (kill switch) |
-| | `UNIFIED_SEARCH_INDEX_THIS_SITE` (this site is a **source** for ingest) |
-| | `UNIFIED_SEARCH_RENDER` (`header`, `shortcode_only`, `off`) |
-| | Webhook secret for publish events |
+The plugin is already in the repo. Onboarding is: registry row + first crawl + turn render on for that `blog_id`.
 
-VIP environment variables / `vip-config/vip-config.php` are the right place for URL, key, and `site_id`. wp-admin settings are acceptable for render mode if restricted to admins.
+### 3.4 If the repo is a monorepo but not WP multisite
 
-### 3.3 Multisite vs many VIP apps
+If “multiple sites” means **several themes in one repo on a single site** (not a network), the box is still one plugin, but `site_id` cannot be `blog_id`. Stop and split content into a real multisite **or** tag documents another way. This guide assumes **real WordPress sites** (URLs/domains), i.e. **multisite**.
 
-- **Many VIP apps (typical):** install the plugin in **each** app; registry has one row per app/`site_id`.
-- **One VIP multisite network:** install once, network-activate; `site_id` = blog_id or site slug; still one Elasticsearch cluster.
+### 3.5 Alternate topology (not yours)
 
-This guide assumes **many VIP apps**, which is the harder (and more common) case. Multisite is a subset.
+Multiple VIP **applications** (one repo per brand) would vendor the same plugin into each app. **That is not this project.** Do not design Composer-per-app packaging unless the estate splits later.
 
 ---
 
@@ -144,9 +153,11 @@ Optional UI toggle: “This site only” sets `site_scope=[origin_site_id]`. Def
 
 On `save_post`, `deleted_post`, `transition_post_status` (public types only):
 
-- If `UNIFIED_SEARCH_INDEX_THIS_SITE` is true, `POST` the Search API `/ingest/notify` with `{ site_id, post_id, url, event }`
-- Search Platform **fetches** the public REST URL (`/wp-json/wp/v2/...`) and upserts/deletes in Elasticsearch
-- Nightly: Platform crawls each registry sitemap for repair
+- If that site’s `index_this_site` is true, `POST` the Search API `/ingest/notify` with `{ site_id, blog_id, post_id, url, event }`
+- Search Platform **fetches** that site’s public REST URL (`https://{mapped-domain}/wp-json/wp/v2/...`) and upserts/deletes in Elasticsearch
+- Nightly repair: either crawl each site’s sitemap **or** call a network export route that `switch_to_blog`s (plugin implements `GET /wp-json/unified-search/v1/export` for the current site; platform loops registry `base_url`s)
+
+Hooks already run in the **current blog context** on multisite — you do not install a second plugin. `home_url()` / `get_permalink()` must be the **mapped domain** for that site (canonical URLs in ES).
 
 Public REST must be available for the types you index (pages, posts, selected CPTs). `noindex` / `private` / `draft` must not be indexed.
 
@@ -161,6 +172,7 @@ Example record:
 ```json
 {
   "site_id": "services",
+  "blog_id": 7,
   "site_label": "Services",
   "base_url": "https://services.example.com",
   "locale_default": "en-GB",
@@ -168,7 +180,6 @@ Example record:
   "index_enabled": true,
   "search_enabled": true,
   "content_types": ["page", "post", "faq"],
-  "webhook_secret_id": "…",
   "added_at": "2026-08-15"
 }
 ```
@@ -177,7 +188,7 @@ Example record:
 - `search_enabled`: include in default `site_scope=all`  
 - You can index a site before turning the **box** on, or render the box before that site’s content is fully in the index (results will simply omit it)
 
-**Adding a site tomorrow = a new registry row + plugin install + first crawl.** No ES cluster, no new LLM app, no plugin fork.
+**Adding a site tomorrow = Network Admin “Add Site” + registry row + first crawl + enable render.** No new Git repo, no ES cluster, no new LLM app, no plugin fork.
 
 ---
 
@@ -189,48 +200,49 @@ Example record:
 2. Search API: `/search`, `/ingest/notify`, `/ingest/seed` (dev), `/sites` (registry CRUD, admin-auth).
 3. Hybrid retrieval, grounded summary, action catalog.
 4. Registry-driven `site_scope=all` (union of `search_enabled` sites).
-5. Auth: per-site API keys mapped to `site_id` (a site cannot change another site’s registry row).
+5. Auth: one network API key is enough; optional per-site keys later.
 
-### Phase B — Plugin (once)
+### Phase B — Plugin (once, in the existing VIP repo)
 
-1. Canonical plugin repo: block + shortcode + header slot + REST proxy + publish hooks.
-2. VIP-safe HTTP, sanitise `q`, feature flags, no secrets in JS.
-3. Fallback: if Search API fails, `WP_Query` **on the current site only** (honest fallback; do not pretend it is unified).
-4. Version the plugin (`0.1.0`, `0.2.0`). VIP apps pin a version.
+1. Add plugin to `plugins/` or `client-mu-plugins/`: block + shortcode + header slot + REST proxy + publish hooks.
+2. Network-activate. Per-site flags for index/render.
+3. VIP-safe HTTP, sanitise `q`, no secrets in JS.
+4. Fallback: if Search API fails, `WP_Query` **on the current blog only**.
+5. Optional: on `wp_initialize_site`, auto-create a registry draft (`search_enabled=false`) so new sites are not forgotten.
 
-### Phase C — Pilot two sites (prove pluggable)
+### Phase C — Pilot two network sites (prove pluggable)
 
-1. Install plugin on **Site A** and **Site B** (not only “main”).
-2. Register both in the registry; ingest both.
-3. Render the box on **both** headers.
+1. Enable index + render on **Site A** and **Site B** (two blogs in the same repo), not only the main site.
+2. Register both (`blog_id` + slug + `base_url`); ingest both.
+3. Show the box on **both** headers (shared action or each theme’s header).
 4. From Site B, query “lost passport” and confirm hits from A and B with site badges.
 5. Unpublish a page on B; confirm it drops from search on A.
 
-**Pilot exit:** same plugin, two VIP apps, one index, box visible on both.
+**Pilot exit:** one plugin in one repo, two sites, one index, box visible on both.
 
 ### Phase D — Roll out and future sites
 
-Use the onboarding runbook in section 7 for each additional VIP app. No new development unless the site has a new content type.
+Use section 7. No new development unless the site introduces a new public content type.
 
 ---
 
-## 7. Onboarding runbook (every new VIP site)
+## 7. Onboarding runbook (every new site in the same repo)
 
-Copy this checklist. Time-box it as operations, not a project.
+Copy this checklist. This is **network operations**, not a new repo.
 
-1. **Allocate `site_id`** — stable slug, never reuse (`brand-uk`, `careers`, …).
-2. **Add registry row** on Search Platform (`index_enabled=true`, `search_enabled=false` until crawl is green).
-3. **Vendor plugin** into the new VIP app at the approved version (Composer/submodule).
-4. **Set VIP env:** API URL, site key, `site_id`, `INDEX_THIS_SITE=true`, `RENDER=off`.
-5. **Deploy** to VIP non-prod; confirm `/wp-json/wp/v2/pages` is publicly readable for published content.
-6. **Trigger first crawl** (`POST /ingest/reindex {site_id}`) on the platform; wait until document count ≈ public URL count.
-7. **Spot-check** search from an already-live site: new site’s pages appear with the new badge.
-8. **Turn on UI:** `RENDER=header` (or place the block in the header template) on prod.
-9. **Set `search_enabled=true`** so default unified scope includes it.
+1. **Create the site** in Network Admin (domain/path, theme, HTTPS). Deploy is already the same VIP app.
+2. **Allocate `site_id`** — stable slug, never reuse; store with `blog_id`.
+3. **Add registry row** (`index_enabled=true`, `search_enabled=false` until crawl is green).
+4. **Per-site flags:** `index_this_site=true`, `render=off`. Network API URL/key already set.
+5. **Confirm** `https://{new-domain}/wp-json/wp/v2/pages` returns published pages.
+6. **First crawl** `POST /ingest/reindex { "site_id": "…" }`; document count ≈ public URLs.
+7. **Spot-check** from an existing site: new pages appear with the new badge.
+8. **Turn on UI** for that site (`render=header` and/or block in that site’s header template).
+9. **`search_enabled=true`** so default unified scope includes it.
 10. **Smoke test** from the new site and from an old site (both directions).
-11. **Record** in the site list (wiki/CMDB): `site_id`, VIP app name, plugin version, date.
+11. **Record** `site_id`, `blog_id`, domain, theme, date.
 
-**Rollback:** `RENDER=off` and/or `search_enabled=false`. Leave the plugin installed. To drop content: `index_enabled=false` + delete-by-query `site_id`.
+**Rollback:** `render=off` and/or `search_enabled=false`. Plugin stays network-active. Drop content: `index_enabled=false` + delete-by-query `site_id`.
 
 ---
 
@@ -259,11 +271,11 @@ VIP Enterprise Search stays **per-site fallback / WP admin**. It is not the unif
 ## 10. Security and VIP operations
 
 - Platform allows only registered `base_url` hosts for ingest fetch (SSRF).
-- Rotate per-site API keys without redeploying other sites.
+- Rotate the **network** API key in VIP config (all sites pick it up on next deploy/cache).
 - Rate-limit `/search` per `origin_site_id` + IP.
-- Do not index password posts, private CPTs, or non-production VIP env URLs (guard with `wp_get_environment_type() === 'production'` on hooks, or separate registry rows for staging).
-- Staging: separate Elasticsearch index prefix `staging_` so prod search never shows staging URLs.
-- Plugin updates: bump version in the canonical repo, then raise the pin on each VIP app (can be batched).
+- Do not index password posts, private CPTs, or non-production URLs (`wp_get_environment_type()`).
+- Staging: index prefix `staging_` so prod search never shows staging URLs.
+- Plugin updates: one PR on the **single VIP repo**; all sites receive it on that deploy.
 
 ---
 
@@ -279,11 +291,11 @@ That is how you prove the widget is used **across** properties, not only on one 
 
 | Criterion | Pass |
 |---|---|
-| One plugin codebase | No per-site forks of JS/PHP |
-| Renderable anywhere | Block, shortcode, and header slot work on a second VIP app |
+| One plugin in **one VIP repo** | Network-activated; no per-site PHP/JS forks |
+| Renderable on any **network site** | Block, shortcode, header slot work on a second blog |
 | Unified corpus | Query from site B returns site A URLs |
-| Future site | Completing section 7 adds a site with **no** Search API feature work |
-| Kill switches | UI off, index off, and API fallback independently |
+| Future site | Network Admin add site + section 7; **no new repo** |
+| Kill switches | UI off, index off, API fallback independently |
 | Secrets | No LLM/ES keys in theme or client JS |
 
 ---
@@ -292,10 +304,10 @@ That is how you prove the widget is used **across** properties, not only on one 
 
 | Work | Owner |
 |---|---|
-| Canonical plugin + VIP pins | WordPress / VIP engineering |
+| Plugin in the VIP repo + network activate | WordPress / VIP engineering |
 | Search Platform + Elasticsearch + registry | Search / platform engineering |
 | Registry rows, labels, action catalog | Content / product |
-| Each new VIP app onboarding | Site’s WP owner + platform (checklist) |
+| Each new **network site** | Site owner + platform (section 7) |
 | Legal disclaimer / logging | Legal + security |
 
 ---
@@ -307,12 +319,15 @@ Implement pluggable WordPress VIP unified AI search as specified in
 docs/use-case-1-pluggable-vip-implementation-guide.md.
 
 Constraints:
-- One plugin, installable on any VIP site (block + shortcode + header slot).
+- WordPress VIP: ONE git repository, MULTIPLE sites (multisite network).
+- One plugin in that repo, network-activated (block + shortcode + header slot).
+- origin_site_id from get_current_blog_id() / site slug.
 - Browser calls only that site’s WP REST; WP proxies to one Search API.
-- One Elasticsearch cluster; documents keyed by site_id.
-- Site registry so new VIP sites are onboarded without forking the plugin.
+- One Elasticsearch cluster; documents keyed by site_id (+ blog_id).
+- New sites: Add Site in Network Admin + registry + crawl; no new repo.
 - Follow docs/use-case-1-mvp-implementation-guide.md for API, ES mapping,
-  grounding, and actions, except: the UI is not main-site-only.
+  grounding, and actions, except: UI is not main-site-only.
 
-Do not build a chatbot. Do not create one search cluster per WordPress site.
+Do not build a chatbot. Do not create one search cluster per site.
+Do not vendor the plugin into multiple GitHub repos.
 ```
