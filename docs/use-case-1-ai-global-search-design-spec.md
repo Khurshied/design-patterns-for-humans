@@ -12,7 +12,7 @@
 | Related use case | Use Case 2 (GEO) is out of scope for this build; it can improve corpus quality later |
 | MVP build guide | `docs/use-case-1-mvp-implementation-guide.md` |
 | VIP multi-site guide | `docs/use-case-1-pluggable-vip-implementation-guide.md` |
-| End-to-end build order | `docs/use-case-1-end-to-end-implementation-guide.md` |
+| Word design pack | `docs/Use-Case-1-AI-Global-Search-Design.docx` |
 
 ---
 
